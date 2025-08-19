@@ -44,32 +44,30 @@ export default function NewsPage() {
   const [translating, setTranslating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
+  const [browserTranslating, setBrowserTranslating] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [selectedWord, setSelectedWord] = useState<VocabularyItem | null>(null);
   const [showGrammar, setShowGrammar] = useState(false);
   const [grammarPoints, setGrammarPoints] = useState<GrammarPoint[]>([]);
   const [loadingGrammar, setLoadingGrammar] = useState(false);
-  const [speechSynthesis, setSpeechSynthesis] = useState<SpeechSynthesis | null>(null);
-  const [currentUtterance, setCurrentUtterance] = useState<SpeechSynthesisUtterance | null>(null);
+  const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null);
+  const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
 
   useEffect(() => {
     if (newsId) {
       fetchNewsContent();
     }
-    // 初始化语音合成
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      setSpeechSynthesis(window.speechSynthesis);
-    }
   }, [newsId]);
 
   useEffect(() => {
-    // 清理语音播放
+    // 清理音频播放
     return () => {
-      if (speechSynthesis && currentUtterance) {
-        speechSynthesis.cancel();
+      if (audioElement) {
+        audioElement.pause();
+        audioElement.src = '';
       }
     };
-  }, [speechSynthesis, currentUtterance]);
+  }, [audioElement]);
 
   const fetchNewsContent = async () => {
     const cacheKey = generateContentCacheKey(newsId);
@@ -136,6 +134,50 @@ export default function NewsPage() {
     setShowGrammar(!showGrammar);
   };
 
+  // 浏览器翻译功能
+  const translateWithBrowser = async (text: string): Promise<string> => {
+    try {
+      // 检查浏览器是否支持翻译API
+      if ('translation' in window && 'createTranslator' in (window as any).translation) {
+        const translator = await (window as any).translation.createTranslator({
+          sourceLanguage: 'ja',
+          targetLanguage: 'zh'
+        });
+        const result = await translator.translate(text);
+        return `[浏览器翻译] ${result}`;
+      }
+      
+      // 检查是否支持Chrome的内置翻译
+      if ('chrome' in window && 'runtime' in (window as any).chrome) {
+        // 尝试触发Chrome的翻译功能
+        const translateElement = document.createElement('div');
+        translateElement.innerHTML = text;
+        translateElement.lang = 'ja';
+        document.body.appendChild(translateElement);
+        
+        // 模拟右键翻译
+        const event = new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          view: window
+        });
+        translateElement.dispatchEvent(event);
+        
+        setTimeout(() => {
+          document.body.removeChild(translateElement);
+        }, 100);
+        
+        return `[浏览器翻译提示] 请右键点击文本选择"翻译为中文"，或使用浏览器的翻译功能`;
+      }
+      
+      // 提供手动翻译指导
+      return `[浏览器翻译指导] 请选择文本后右键选择"翻译"，或在浏览器地址栏右侧点击翻译图标将整个页面翻译为中文`;
+    } catch (error) {
+      console.error('Browser translation error:', error);
+      return `[浏览器翻译指导] 请选择文本后右键选择"翻译"，或在浏览器地址栏右侧点击翻译图标将整个页面翻译为中文`;
+    }
+  };
+
   // AI翻译功能
   const translateContent = async () => {
     if (!newsContent || translating) return;
@@ -153,14 +195,33 @@ export default function NewsPage() {
         }),
       });
       
-      if (!response.ok) {
-        throw new Error('Translation failed');
-      }
+      const data = await response.json();
       
-      const data: TranslationResult = await response.json();
-      setTranslatedContent(data.translatedText);
+      if (response.ok) {
+        if (data.useBrowserTranslation) {
+          // 使用浏览器翻译作为保底
+          const browserResult = await translateWithBrowser(newsContent.content);
+          setTranslatedContent(browserResult);
+        } else {
+          setTranslatedContent(data.translatedText);
+        }
+      } else if (data.translatedText) {
+        // 处理降级翻译的情况
+        setTranslatedContent(data.translatedText);
+      } else {
+        // 最终降级到浏览器翻译
+        const browserResult = await translateWithBrowser(newsContent.content);
+        setTranslatedContent(browserResult);
+      }
     } catch (err) {
       console.error('Translation error:', err);
+      // 尝试浏览器翻译作为最后手段
+      try {
+        const browserResult = await translateWithBrowser(newsContent.content);
+        setTranslatedContent(browserResult);
+      } catch (browserErr) {
+        setTranslatedContent('翻译服务暂时不可用，请稍后重试。');
+      }
     } finally {
       setTranslating(false);
     }
@@ -201,43 +262,83 @@ export default function NewsPage() {
     setShowTranslation(!showTranslation);
   };
 
-  const toggleAudio = () => {
-    if (!speechSynthesis || !newsContent) return;
+  // 直接使用浏览器翻译
+  const useBrowserTranslation = async () => {
+    if (!newsContent || browserTranslating) return;
+    
+    try {
+      setBrowserTranslating(true);
+      const browserResult = await translateWithBrowser(newsContent.content);
+      setTranslatedContent(browserResult);
+      setShowTranslation(true);
+    } catch (error) {
+      console.error('Browser translation error:', error);
+      setTranslatedContent('浏览器翻译失败，请稍后重试。');
+    } finally {
+      setBrowserTranslating(false);
+    }
+  };
+
+  const toggleAudio = async () => {
+    if (!newsContent) return;
 
     if (isPlaying) {
       // 停止播放
-      speechSynthesis.cancel();
-      setIsPlaying(false);
-      setCurrentUtterance(null);
+      if (audioElement) {
+        audioElement.pause();
+        setIsPlaying(false);
+      }
     } else {
       // 开始播放
-      const textToSpeak = showTranslation ? translatedContent || newsContent.content : newsContent.content;
-      const utterance = new SpeechSynthesisUtterance(textToSpeak);
-      
-      // 设置语音参数
-      utterance.lang = showTranslation ? 'zh-CN' : 'ja-JP';
-      utterance.rate = 0.8;
-      utterance.pitch = 1;
-      utterance.volume = 1;
-      
-      // 设置事件监听器
-      utterance.onstart = () => {
-        setIsPlaying(true);
-      };
-      
-      utterance.onend = () => {
+      try {
+        setIsGeneratingAudio(true);
+        const textToSpeak = showTranslation ? translatedContent || newsContent.content : newsContent.content;
+        const language = showTranslation ? 'zh-CN' : 'ja-JP';
+        
+        const response = await fetch('/api/tts', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            text: textToSpeak,
+            language,
+            rate: 0.9,
+            pitch: 1.0
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error('TTS generation failed');
+        }
+
+        const data = await response.json();
+        const audioBlob = new Blob(
+          [Uint8Array.from(atob(data.audioData), c => c.charCodeAt(0))],
+          { type: 'audio/mpeg' }
+        );
+        const audioUrl = URL.createObjectURL(audioBlob);
+        
+        const audio = new Audio(audioUrl);
+        audio.onplay = () => setIsPlaying(true);
+        audio.onended = () => {
+          setIsPlaying(false);
+          URL.revokeObjectURL(audioUrl);
+        };
+        audio.onerror = () => {
+          setIsPlaying(false);
+          URL.revokeObjectURL(audioUrl);
+          console.error('Audio playback error');
+        };
+        
+        setAudioElement(audio);
+        await audio.play();
+      } catch (error) {
+        console.error('TTS error:', error);
         setIsPlaying(false);
-        setCurrentUtterance(null);
-      };
-      
-      utterance.onerror = () => {
-        setIsPlaying(false);
-        setCurrentUtterance(null);
-        console.error('Speech synthesis error');
-      };
-      
-      setCurrentUtterance(utterance);
-      speechSynthesis.speak(utterance);
+      } finally {
+        setIsGeneratingAudio(false);
+      }
     }
   };
 
@@ -287,14 +388,22 @@ export default function NewsPage() {
                 {translating ? '翻译中...' : showTranslation ? '显示原文' : 'AI翻译'}
               </button>
               <button
+                onClick={useBrowserTranslation}
+                disabled={browserTranslating}
+                className="px-4 py-2 rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed bg-orange-200 text-orange-700 hover:bg-orange-300"
+              >
+                {browserTranslating ? '翻译中...' : '🌐 浏览器翻译'}
+              </button>
+              <button
                 onClick={toggleAudio}
-                className={`px-4 py-2 rounded-lg font-medium transition-colors ${
+                disabled={isGeneratingAudio}
+                className={`px-4 py-2 rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                   isPlaying 
                     ? 'bg-green-600 text-white' 
                     : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
                 }`}
               >
-                {isPlaying ? '⏸️ 暂停' : '▶️ 播放'}
+                {isGeneratingAudio ? '🔄 生成中...' : isPlaying ? '⏸️ 暂停' : '▶️ 播放'}
               </button>
               <button
                 onClick={toggleGrammar}
