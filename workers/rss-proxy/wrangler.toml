@@ -1,0 +1,14 @@
+name = "jprss-rss-proxy"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[env.production]
+name = "jprss-rss-proxy"
+
+[env.development]
+name = "jprss-rss-proxy-dev"
+
+[vars]
+ALLOWED_ORIGINS = "http://localhost:3000"
+RATE_LIMIT_PER_MINUTE = "60"
