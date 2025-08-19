@@ -21,49 +21,62 @@ export default function Home() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="mb-8">
-          <div className="flex flex-col sm:flex-row gap-4">
-            <div className="flex flex-col">
-              <label htmlFor="source" className="text-sm font-medium text-gray-700 mb-2">
-                新闻源
-              </label>
-              <select
-                id="source"
-                value={selectedSource}
-                onChange={(e) => {
-                  setSelectedSource(e.target.value);
-                  const newSource = RSS_SOURCES.find(s => s.id === e.target.value);
-                  if (newSource && newSource.categories.length > 0) {
-                    setSelectedCategory(newSource.categories[0].id);
+        {/* RSS来源筛选器 */}
+        <div className="bg-white rounded-3xl p-8 mb-8 shadow-lg">
+          <h2 className="text-2xl font-bold text-gray-800 mb-6 text-center">📡 新闻来源筛选</h2>
+          <div className="flex flex-wrap gap-3 justify-center">
+            {RSS_SOURCES.map(source => (
+              <button
+                key={source.id}
+                onClick={() => {
+                  setSelectedSource(source.id);
+                  if (source.categories.length > 0) {
+                    setSelectedCategory(source.categories[0].id);
                   }
                 }}
-                className="px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                className={`px-4 py-2 rounded-full text-sm font-semibold transition-all duration-300 ${
+                  selectedSource === source.id
+                    ? 'bg-gradient-to-r from-blue-500 to-purple-600 text-white shadow-lg transform -translate-y-1'
+                    : 'bg-white text-gray-700 border border-gray-200 hover:shadow-md hover:-translate-y-1'
+                }`}
               >
-                {RSS_SOURCES.map(source => (
-                  <option key={source.id} value={source.id}>
-                    {source.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+                {source.name}
+              </button>
+            ))}
+          </div>
+        </div>
 
-            <div className="flex flex-col">
-              <label htmlFor="category" className="text-sm font-medium text-gray-700 mb-2">
-                分类
-              </label>
-              <select
-                id="category"
-                value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
-                className="px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              >
-                {currentSource?.categories.map(category => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+        {/* 分类导航 */}
+        <div className="bg-white rounded-3xl p-8 mb-8 shadow-lg">
+          <h2 className="text-2xl font-bold text-gray-800 mb-6 text-center">📋 新闻分类</h2>
+          <div className="flex flex-wrap gap-3 justify-center">
+            {currentSource?.categories.map(category => {
+              const categoryIcons: { [key: string]: string } = {
+                'domestic': '🏛️',
+                'world': '🌍',
+                'business': '📈',
+                'entertainment': '🎭',
+                'sports': '⚽',
+                'it': '💻',
+                'science': '🔬',
+                'local': '🏘️'
+              };
+              
+              return (
+                <button
+                  key={category.id}
+                  onClick={() => setSelectedCategory(category.id)}
+                  className={`flex items-center gap-2 px-5 py-3 rounded-2xl text-sm font-semibold transition-all duration-300 ${
+                    selectedCategory === category.id
+                      ? 'bg-gradient-to-r from-green-400 to-blue-500 text-white shadow-lg transform -translate-y-1'
+                      : 'bg-white text-gray-700 border border-gray-200 hover:shadow-md hover:-translate-y-1'
+                  }`}
+                >
+                  <span className="text-lg">{categoryIcons[category.id] || '📰'}</span>
+                  <span>{category.name}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

@@ -1,8 +1,10 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { RSSItem, RSSFeed } from '@/lib/rss';
 import { formatDate, truncateText } from '@/lib/rss';
+import { frontendCache, generateCacheKey } from '@/lib/cache';
 
 interface RSSNewsListProps {
   source: string;
@@ -13,12 +15,25 @@ export default function RSSNewsList({
   source, 
   category
 }: RSSNewsListProps) {
+  const router = useRouter();
   const [feed, setFeed] = useState<RSSFeed | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
 
-  const fetchFeed = async () => {
+  const fetchFeed = async (forceRefresh = false) => {
+    const cacheKey = generateCacheKey(source, category);
+    
+    // 检查缓存
+    if (!forceRefresh) {
+      const cachedData = frontendCache.get<RSSFeed>(cacheKey);
+      if (cachedData) {
+        setFeed(cachedData);
+        setLoading(false);
+        return;
+      }
+    }
+    
     setLoading(true);
     setError(null);
     
@@ -30,6 +45,9 @@ export default function RSSNewsList({
       }
       
       const data = await response.json();
+      
+      // 缓存数据
+      frontendCache.set(cacheKey, data);
       setFeed(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'エラーが発生しました');
@@ -49,7 +67,7 @@ export default function RSSNewsList({
       {/* Refresh Button */}
       <div className="mb-6">
         <button
-          onClick={fetchFeed}
+          onClick={() => fetchFeed(true)}
           disabled={loading}
           className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
@@ -73,39 +91,54 @@ export default function RSSNewsList({
 
       {/* News List */}
       {feed && !loading && (
-        <div className="space-y-4">
-          <div className="text-sm text-gray-500 mb-4">
+        <div>
+          <div className="text-sm text-gray-500 mb-6">
             共 {feed.total} 条新闻 • 最后更新: {formatDate(feed.lastUpdated)}
           </div>
           
-          {feed.items.map((item) => (
-            <article
-              key={item.id}
-              className="bg-white border border-gray-200 rounded-lg p-6 hover:shadow-md transition-shadow"
-            >
-              <div className="mb-3">
-                <h3 className="text-lg font-semibold text-gray-900 mb-2">
-                  {item.title}
-                </h3>
-              </div>
-              
-              <p className="text-gray-600 text-sm mb-3 line-clamp-3">
-                {truncateText(item.description, 150)}
-              </p>
-              
-              <div className="flex items-center justify-between text-xs text-gray-500">
-                <span>{formatDate(item.pubDate)}</span>
-                <a
-                  href={item.link}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-blue-500 hover:text-blue-700 transition-colors"
-                >
-                  阅读原文 →
-                </a>
-              </div>
-            </article>
-          ))}
+          <div className="columns-1 md:columns-2 lg:columns-3 xl:columns-4 gap-6 space-y-6">
+             {feed.items.map((item, index) => {
+               const handleCardClick = () => {
+                 const urlMatch = item.link.match(/articles\/([a-f0-9]+)/);
+                 if (urlMatch) {
+                   const newsId = urlMatch[1];
+                   router.push(`/news/${newsId}`);
+                 }
+               };
+               
+               return (
+                 <article
+                   key={`${item.id}-${index}`}
+                   className="break-inside-avoid bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-lg transition-shadow duration-300 mb-6 cursor-pointer"
+                   onClick={handleCardClick}
+                 >
+                   {/* 文字内容 */}
+                   <div className="p-6">
+                     <h3 className="text-lg font-semibold text-gray-900 mb-3 line-clamp-2">
+                       {item.title}
+                     </h3>
+                     
+                     <p className="text-gray-600 text-sm mb-4 line-clamp-3">
+                       {truncateText(item.description.replace(/<[^>]*>/g, ''), 150)}
+                     </p>
+                     
+                     <div className="flex items-center justify-between text-xs text-gray-500">
+                       <span>{formatDate(item.pubDate)}</span>
+                       <button
+                         onClick={(e) => {
+                           e.stopPropagation();
+                           handleCardClick();
+                         }}
+                         className="text-blue-500 hover:text-blue-700 transition-colors font-medium"
+                       >
+                         开始阅读 →
+                       </button>
+                     </div>
+                   </div>
+                 </article>
+               );
+             })}
+          </div>
         </div>
       )}
 
