@@ -2,34 +2,28 @@
 
 import { useState, useEffect } from 'react';
 import { RSSItem, RSSFeed } from '@/lib/rss';
-import { getCategoryIcon, getCategoryColor, getAllCategories } from '@/config/rss';
 import { formatDate, truncateText } from '@/lib/rss';
 
 interface RSSNewsListProps {
-  source?: 'topics' | 'categories';
-  category?: string;
-  onItemClick?: (item: RSSItem) => void;
+  source: string;
+  category: string;
 }
 
 export default function RSSNewsList({ 
-  source = 'categories', 
-  category = 'domestic',
-  onItemClick 
+  source, 
+  category
 }: RSSNewsListProps) {
   const [feed, setFeed] = useState<RSSFeed | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedCategory, setSelectedCategory] = useState(category);
-  const [selectedSource, setSelectedSource] = useState(source);
 
-  const categories = getAllCategories(selectedSource);
 
   const fetchFeed = async () => {
     setLoading(true);
     setError(null);
     
     try {
-      const response = await fetch(`/api/rss?category=${selectedCategory}&source=${selectedSource}`);
+      const response = await fetch(`/api/rss?category=${category}&source=${source}`);
       
       if (!response.ok) {
         throw new Error('RSS取得に失敗しました');
@@ -46,73 +40,20 @@ export default function RSSNewsList({
 
   useEffect(() => {
     fetchFeed();
-  }, [selectedCategory, selectedSource]);
+  }, [category, source]);
 
-  const handleCategoryChange = (newCategory: string) => {
-    setSelectedCategory(newCategory);
-  };
 
-  const handleSourceChange = (newSource: 'topics' | 'categories') => {
-    setSelectedSource(newSource);
-    setSelectedCategory('domestic');
-  };
 
   return (
-    <div className="w-full max-w-4xl mx-auto p-4">
-      {/* Source Selector */}
-      <div className="mb-4">
-        <div className="flex gap-2">
-          <button
-            onClick={() => handleSourceChange('topics')}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
-              selectedSource === 'topics'
-                ? 'bg-blue-500 text-white'
-                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-          >
-            トピックス
-          </button>
-          <button
-            onClick={() => handleSourceChange('categories')}
-            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
-              selectedSource === 'categories'
-                ? 'bg-blue-500 text-white'
-                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-          >
-            カテゴリ
-          </button>
-        </div>
-      </div>
-
-      {/* Category Selector */}
-      <div className="mb-6">
-        <div className="flex flex-wrap gap-2">
-          {categories.map((cat) => (
-            <button
-              key={cat.key}
-              onClick={() => handleCategoryChange(cat.key)}
-              className={`px-3 py-2 rounded-full text-sm font-medium transition-colors ${
-                selectedCategory === cat.key
-                  ? 'bg-blue-500 text-white'
-                  : `${cat.color} hover:opacity-80`
-              }`}
-            >
-              <span className="mr-1">{cat.icon}</span>
-              {cat.name}
-            </button>
-          ))}
-        </div>
-      </div>
-
+    <div className="w-full">
       {/* Refresh Button */}
-      <div className="mb-4">
+      <div className="mb-6">
         <button
           onClick={fetchFeed}
           disabled={loading}
-          className="px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
-          {loading ? '読み込み中...' : '更新'}
+          {loading ? '加载中...' : '刷新'}
         </button>
       </div>
 
@@ -134,22 +75,18 @@ export default function RSSNewsList({
       {feed && !loading && (
         <div className="space-y-4">
           <div className="text-sm text-gray-500 mb-4">
-            {feed.total}件のニュース • 最終更新: {formatDate(feed.lastUpdated)}
+            共 {feed.total} 条新闻 • 最后更新: {formatDate(feed.lastUpdated)}
           </div>
           
           {feed.items.map((item) => (
             <article
               key={item.id}
-              className="bg-white border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow cursor-pointer"
-              onClick={() => onItemClick?.(item)}
+              className="bg-white border border-gray-200 rounded-lg p-6 hover:shadow-md transition-shadow"
             >
-              <div className="flex items-start justify-between mb-2">
-                <h3 className="text-lg font-semibold text-gray-900 line-clamp-2 flex-1">
+              <div className="mb-3">
+                <h3 className="text-lg font-semibold text-gray-900 mb-2">
                   {item.title}
                 </h3>
-                <span className={`ml-2 px-2 py-1 rounded-full text-xs font-medium ${getCategoryColor(selectedCategory)}`}>
-                  {getCategoryIcon(selectedCategory)} {categories.find(c => c.key === selectedCategory)?.name}
-                </span>
               </div>
               
               <p className="text-gray-600 text-sm mb-3 line-clamp-3">
@@ -163,9 +100,8 @@ export default function RSSNewsList({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-blue-500 hover:text-blue-700 transition-colors"
-                  onClick={(e) => e.stopPropagation()}
                 >
-                  元記事を読む →
+                  阅读原文 →
                 </a>
               </div>
             </article>
@@ -176,7 +112,7 @@ export default function RSSNewsList({
       {/* Empty State */}
       {feed && feed.items.length === 0 && !loading && (
         <div className="text-center py-8 text-gray-500">
-          ニュースが見つかりませんでした
+          未找到新闻
         </div>
       )}
     </div>

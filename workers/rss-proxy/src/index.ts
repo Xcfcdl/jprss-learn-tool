@@ -39,22 +39,31 @@ async function handleRSSProxy(request: Request, env: Env): Promise<Response> {
     return new Response('Missing url parameter', { status: 400 });
   }
   
-  if (!isAllowedRSSUrl(rssUrl)) {
-    return new Response('RSS URL not allowed', { status: 403 });
+  console.log('Checking URL:', rssUrl);
+  const isAllowed = isAllowedRSSUrl(rssUrl);
+  console.log('URL allowed:', isAllowed);
+  
+  if (!isAllowed) {
+    return new Response(`RSS URL not allowed: ${rssUrl}`, { status: 403 });
   }
   
   try {
+    console.log('Fetching RSS from:', rssUrl);
     const response = await fetch(rssUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; RSS Reader)'
       }
     });
     
+    console.log('Response status:', response.status);
+    
     if (!response.ok) {
-      return new Response('Failed to fetch RSS', { status: response.status });
+      console.log('Response not ok:', response.status, response.statusText);
+      return new Response(`Failed to fetch RSS: ${response.status} ${response.statusText}`, { status: response.status });
     }
     
     const rssContent = await response.text();
+    console.log('RSS content length:', rssContent.length);
     
     return new Response(rssContent, {
       headers: {
@@ -64,7 +73,8 @@ async function handleRSSProxy(request: Request, env: Env): Promise<Response> {
       }
     });
   } catch (error) {
-    return new Response('RSS fetch failed', { status: 500 });
+    console.log('Fetch error:', error);
+    return new Response(`RSS fetch failed: ${error}`, { status: 500 });
   }
 }
 

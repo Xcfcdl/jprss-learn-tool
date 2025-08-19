@@ -1,11 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
+import crypto from 'crypto';
+import { buildRSSUrl, getCategoryById, DEFAULT_SOURCE, DEFAULT_CATEGORY } from '@/config/rss-sources';
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
-  const category = searchParams.get('category') || 'domestic';
-  const source = searchParams.get('source') || 'categories';
+  const category = searchParams.get('category') || DEFAULT_CATEGORY;
+  const sourceId = searchParams.get('source') || DEFAULT_SOURCE;
   
-  const rssUrl = getRSSUrl(source, category);
+  // 构建RSS URL
+  const rssUrl = buildRSSUrl(sourceId, category);
+  if (!rssUrl) {
+    return NextResponse.json(
+      { error: 'Invalid source or category' },
+      { status: 400 }
+    );
+  }
+  
   const proxyUrl = `${process.env.NEXT_PUBLIC_API_BASE_URL}/rss-proxy?url=${encodeURIComponent(rssUrl)}`;
   
   try {
@@ -50,29 +60,63 @@ function getRSSUrl(source: string, category: string): string {
 }
 
 function parseRSSXML(xml: string) {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(xml, 'text/xml');
+  const items: any[] = [];
   
-  const items = Array.from(doc.querySelectorAll('item')).map(item => {
-    const title = item.querySelector('title')?.textContent || '';
-    const link = item.querySelector('link')?.textContent || '';
-    const description = item.querySelector('description')?.textContent || '';
-    const pubDate = item.querySelector('pubDate')?.textContent || '';
+  // 解析RSS item
+  const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
+  let match;
+  
+  while ((match = itemRegex.exec(xml)) !== null) {
+    const itemContent = match[1];
     
-    return {
-      title: title.trim(),
-      link: link.trim(),
-      description: description.trim(),
-      pubDate: new Date(pubDate).toISOString(),
-      id: generateId(link)
-    };
-  });
+    const title = extractTag(itemContent, 'title');
+    const link = extractTag(itemContent, 'link');
+    const description = extractTag(itemContent, 'description');
+    const pubDate = extractTag(itemContent, 'pubDate');
+    
+    if (title && link) {
+      items.push({
+        title: title.trim(),
+        link: link.trim(),
+        description: description?.trim() || '',
+        pubDate: pubDate ? new Date(pubDate).toISOString() : new Date().toISOString(),
+        id: generateId(link)
+      });
+    }
+  }
   
   return {
     items,
     total: items.length,
     lastUpdated: new Date().toISOString()
   };
+}
+
+function extractTag(content: string, tagName: string): string | null {
+  // 查找开始和结束标签的位置
+  const startTag = `<${tagName}`;
+  const endTag = `</${tagName}>`;
+  
+  const startIndex = content.indexOf(startTag);
+  if (startIndex === -1) return null;
+  
+  // 找到开始标签的结束位置
+  const tagEndIndex = content.indexOf('>', startIndex);
+  if (tagEndIndex === -1) return null;
+  
+  // 找到结束标签的位置
+  const endIndex = content.indexOf(endTag, tagEndIndex + 1);
+  if (endIndex === -1) return null;
+  
+  // 提取内容
+  let result = content.substring(tagEndIndex + 1, endIndex);
+  
+  // 处理CDATA
+  result = result.replace(/<\!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  // 移除HTML标签
+  result = result.replace(/<[^>]*>/g, '');
+  
+  return result.trim();
 }
 
 function generateId(link: string): string {
