@@ -37,11 +37,19 @@ export default function RSSNewsList({
     setLoading(true);
     setError(null);
     
+    // 创建AbortController来控制请求
+    const abortController = new AbortController();
+    
     try {
-      const response = await fetch(`/api/rss?category=${category}&source=${source}`);
+      const response = await fetch(`/api/rss?category=${category}&source=${source}`, {
+        signal: abortController.signal,
+        headers: {
+          'Cache-Control': 'no-cache'
+        }
+      });
       
       if (!response.ok) {
-        throw new Error('RSS取得に失敗しました');
+        throw new Error(`RSS取得に失敗しました (${response.status})`);
       }
       
       const data = await response.json();
@@ -50,14 +58,36 @@ export default function RSSNewsList({
       frontendCache.set(cacheKey, data);
       setFeed(data);
     } catch (err) {
+      // 忽略中止的请求错误
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'エラーが発生しました');
     } finally {
       setLoading(false);
     }
+    
+    // 清理函数
+    return () => {
+      abortController.abort();
+    };
   };
 
   useEffect(() => {
-    fetchFeed();
+    let cleanup: (() => void) | undefined;
+    
+    const loadFeed = async () => {
+      cleanup = await fetchFeed();
+    };
+    
+    loadFeed();
+    
+    // 清理函数
+    return () => {
+      if (cleanup) {
+        cleanup();
+      }
+    };
   }, [category, source]);
 
 

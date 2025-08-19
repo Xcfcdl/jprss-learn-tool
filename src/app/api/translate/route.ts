@@ -1,14 +1,99 @@
 import { NextRequest, NextResponse } from 'next/server';
-import OpenAI from 'openai';
 import { ApiErrorHandler, globalErrorHandler, logError } from '@/lib/error-handler';
 import { translationCache, CacheKeys } from '@/lib/cache';
+import { splitIntoHTMLSegments, cleanText } from '@/lib/text-segmentation';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-  baseURL: process.env.OPENAI_BASE_URL,
-});
+// GLM-4-Flash API配置
+const GLM_API_KEY = process.env.GLM_API_KEY;
+const GLM_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4/chat/completions';
+const MODEL = 'glm-4-flash';
 
-const MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+// KV存储模拟（实际项目中应使用Redis或其他KV存储）
+class KVStore {
+  private static instance: KVStore;
+  private store = new Map<string, { value: any; timestamp: number; ttl: number }>();
+
+  static getInstance(): KVStore {
+    if (!KVStore.instance) {
+      KVStore.instance = new KVStore();
+    }
+    return KVStore.instance;
+  }
+
+  async set(key: string, value: any, ttlSeconds: number = 3600): Promise<void> {
+    this.store.set(key, {
+      value,
+      timestamp: Date.now(),
+      ttl: ttlSeconds * 1000
+    });
+  }
+
+  async get(key: string): Promise<any | null> {
+    const item = this.store.get(key);
+    if (!item) return null;
+
+    if (Date.now() - item.timestamp > item.ttl) {
+      this.store.delete(key);
+      return null;
+    }
+
+    return item.value;
+  }
+
+  async has(key: string): Promise<boolean> {
+    const item = this.store.get(key);
+    if (!item) return false;
+
+    if (Date.now() - item.timestamp > item.ttl) {
+      this.store.delete(key);
+      return false;
+    }
+
+    return true;
+  }
+}
+
+const kvStore = KVStore.getInstance();
+
+
+
+// 并发翻译HTML段落
+async function translateHTMLSegmentsConcurrently(
+  segments: Array<{html: string, text: string}>,
+  targetLang: string,
+  context?: string
+): Promise<Array<{originalHtml: string, translatedHtml: string, translatedText: string}>> {
+  const translationPromises = segments.map(async (segment, index) => {
+    try {
+      const translatedText = await translateWithGLM(segment.text, targetLang, context);
+      // 保持原始HTML结构，只替换文本内容
+      const translatedHtml = segment.html.replace(/>([^<]+)</g, (match, textContent) => {
+        const trimmed = textContent.trim();
+        return trimmed ? `>${translatedText}<` : match;
+      });
+      return { 
+        index, 
+        originalHtml: segment.html,
+        translatedHtml: translatedHtml,
+        translatedText: translatedText
+      };
+    } catch (error) {
+      console.error(`Translation failed for paragraph ${index}:`, error);
+      return { 
+        index, 
+        originalHtml: segment.html,
+        translatedHtml: segment.html,
+        translatedText: segment.text
+      };
+    }
+  });
+
+  const results = await Promise.all(translationPromises);
+  
+  // 按原始顺序排序并返回翻译结果
+  return results
+    .sort((a, b) => a.index - b.index);
+}
 
 interface TranslationRequest {
   text: string;
@@ -32,7 +117,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!process.env.OPENAI_API_KEY) {
+    if (!GLM_API_KEY) {
       // 直接返回浏览器翻译指令
       return NextResponse.json({
         originalText: text,
@@ -45,7 +130,19 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 检查缓存
+    // 检查KV缓存（使用原始HTML内容作为缓存键）
+    const kvCacheKey = `translation:${Buffer.from(text).toString('base64').slice(0, 50)}:${targetLang}`;
+    const kvCachedResult = await kvStore.get(kvCacheKey);
+    
+    if (kvCachedResult) {
+      return NextResponse.json({
+        ...kvCachedResult,
+        cached: true,
+        source: 'kv_cache'
+      });
+    }
+
+    // 检查本地缓存
     const cacheKey = CacheKeys.translation(text, targetLang);
     const cachedResult = translationCache.get(cacheKey);
     
@@ -56,21 +153,65 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    // 分割HTML段落
+    const segments = splitIntoHTMLSegments(text);
+    
     // 使用断路器和重试机制
     const result = await globalErrorHandler.translationCircuitBreaker.execute(async () => {
       return await ApiErrorHandler.withRetry(
         async () => {
-          const translatedText = await translateWithOpenAI(text, targetLang, sourceContext);
+          let translationResults: Array<{originalHtml: string, translatedHtml: string, translatedText: string}>;
+          
+          if (segments.length > 1) {
+            // 多段落并发翻译
+            translationResults = await translateHTMLSegmentsConcurrently(
+              segments,
+              targetLang,
+              sourceContext
+            );
+          } else if (segments.length === 1) {
+            // 单段落翻译
+            const segment = segments[0];
+            try {
+              const translatedText = await translateWithGLM(segment.text, targetLang, sourceContext);
+              const translatedHtml = segment.html.replace(/>([^<]+)</g, (match, textContent) => {
+                const trimmed = textContent.trim();
+                return trimmed ? `>${translatedText}<` : match;
+              });
+              translationResults = [{
+                originalHtml: segment.html,
+                translatedHtml: translatedHtml,
+                translatedText: translatedText
+              }];
+            } catch (error) {
+              console.error('Translation failed:', error);
+              translationResults = [{
+                originalHtml: segment.html,
+                translatedHtml: segment.html,
+                translatedText: segment.text
+              }];
+            }
+          } else {
+            // 没有有效段落
+            translationResults = [];
+          }
           
           const translationResult = {
-            originalText: text,
-            translatedText,
+            originalText: text.replace(/<[^>]*>/g, '').trim(),
+            translatedText: translationResults.map(r => r.translatedText).join('\n\n'),
+            originalHtml: text,
+            translatedHtml: translationResults.map(r => r.translatedHtml).join('\n\n'),
+            segments: translationResults,
             targetLanguage: targetLang,
             translatedAt: new Date().toISOString(),
-            method: 'openai-gpt'
+            method: 'glm-4-flash',
+            segmentCount: segments.length
           };
 
-          // 缓存结果（10分钟）
+          // 缓存到KV存储（1小时）
+          await kvStore.set(kvCacheKey, translationResult, 3600);
+          
+          // 缓存到本地（10分钟）
           translationCache.set(cacheKey, translationResult, 600000);
 
           return translationResult;
@@ -124,7 +265,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-async function translateWithOpenAI(text: string, targetLang: string, context?: string): Promise<string> {
+async function translateWithGLM(text: string, targetLang: string, context?: string): Promise<string> {
   const targetLanguageMap: { [key: string]: string } = {
     'zh': '中文',
     'zh-CN': '简体中文',
@@ -143,6 +284,7 @@ async function translateWithOpenAI(text: string, targetLang: string, context?: s
 3. 保留专有名词和人名的准确性
 4. 对于新闻内容，保持客观性和准确性
 5. 如遇到专业术语，优先使用标准译名
+6. 保持原文的段落结构和换行
 
 请直接返回翻译结果，不要添加任何解释或标注。`;
 
@@ -150,26 +292,39 @@ async function translateWithOpenAI(text: string, targetLang: string, context?: s
     systemPrompt += `\n\n上下文信息：${context}`;
   }
 
-  const response = await openai.chat.completions.create({
-    model: MODEL,
-    messages: [
-      {
-        role: 'system',
-        content: systemPrompt
-      },
-      {
-        role: 'user',
-        content: text
-      }
-    ],
-    temperature: 0.3,
-    max_tokens: Math.min(4000, text.length * 3),
-    top_p: 0.9
+  const response = await fetch(GLM_BASE_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${GLM_API_KEY}`
+    },
+    body: JSON.stringify({
+      model: MODEL,
+      messages: [
+        {
+          role: 'system',
+          content: systemPrompt
+        },
+        {
+          role: 'user',
+          content: text
+        }
+      ],
+      temperature: 0.3,
+      max_tokens: Math.min(4000, text.length * 3),
+      top_p: 0.9
+    })
   });
 
-  const translatedText = response.choices[0].message.content;
+  if (!response.ok) {
+    throw new Error(`GLM API error: ${response.status} ${response.statusText}`);
+  }
+
+  const data = await response.json();
+  const translatedText = data.choices?.[0]?.message?.content;
+  
   if (!translatedText) {
-    throw new Error('Empty translation response');
+    throw new Error('Empty translation response from GLM');
   }
 
   return translatedText.trim();

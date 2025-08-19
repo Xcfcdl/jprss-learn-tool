@@ -35,11 +35,36 @@ interface GrammarPoint {
   level: string;
 }
 
+// HTML段落提取函数
+function extractHTMLSegments(htmlContent: string): Array<{html: string, text: string}> {
+  // 按HTML段落标签分割
+  const paragraphRegex = /<p[^>]*>[\s\S]*?<\/p>/g;
+  const paragraphs = htmlContent.match(paragraphRegex) || [];
+  
+  if (paragraphs.length > 0) {
+    return paragraphs.map(p => ({
+      html: p,
+      text: p.replace(/<[^>]*>/g, '').trim()
+    })).filter(segment => segment.text.length > 0);
+  }
+  
+  // 如果没有p标签，按换行符分割并保留格式
+  const lines = htmlContent.split(/\n+/).filter(line => line.trim().length > 0);
+  return lines.map(line => ({
+    html: line.includes('<') ? line : `<p>${line}</p>`,
+    text: line.replace(/<[^>]*>/g, '').trim()
+  })).filter(segment => segment.text.length > 0);
+}
+
 export default function NewsPage() {
   const params = useParams();
   const newsId = params.id as string;
   const [newsContent, setNewsContent] = useState<NewsContent | null>(null);
   const [translatedContent, setTranslatedContent] = useState<string | null>(null);
+  const [originalLines, setOriginalLines] = useState<string[]>([]);
+  const [translatedLines, setTranslatedLines] = useState<string[]>([]);
+  const [originalSegments, setOriginalSegments] = useState<Array<{html: string, text: string}>>([]);
+  const [translatedSegments, setTranslatedSegments] = useState<Array<{originalHtml: string, translatedHtml: string, translatedText: string}>>([]);
   const [loading, setLoading] = useState(true);
   const [translating, setTranslating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +77,9 @@ export default function NewsPage() {
   const [loadingGrammar, setLoadingGrammar] = useState(false);
   const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null);
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
+  const [currentSegmentIndex, setCurrentSegmentIndex] = useState(0);
+  const [audioSegments, setAudioSegments] = useState<any[]>([]);
+  const [isSegmentedPlayback, setIsSegmentedPlayback] = useState(false);
 
   useEffect(() => {
     if (newsId) {
@@ -94,6 +122,15 @@ export default function NewsPage() {
       // 缓存内容
       frontendCache.set(cacheKey, data);
       setNewsContent(data);
+      
+      // 处理原文内容，按行分割
+      const cleanedContent = data.content.replace(/<[^>]*>/g, '').trim();
+      const lines = cleanedContent.split(/\n+/).filter((line: string) => line.trim().length > 0);
+      setOriginalLines(lines);
+      
+      // 处理HTML段落
+      const htmlSegments = extractHTMLSegments(data.content);
+      setOriginalSegments(htmlSegments);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
@@ -184,6 +221,18 @@ export default function NewsPage() {
     
     try {
       setTranslating(true);
+      
+      // 确保原文内容已经处理
+      if (originalSegments.length === 0 && originalLines.length === 0) {
+        // 重新处理原文内容
+        const cleanedContent = newsContent.content.replace(/<[^>]*>/g, '').trim();
+        const lines = cleanedContent.split(/\n+/).filter((line: string) => line.trim().length > 0);
+        setOriginalLines(lines);
+        
+        const htmlSegments = extractHTMLSegments(newsContent.content);
+        setOriginalSegments(htmlSegments);
+      }
+      
       const response = await fetch('/api/translate', {
         method: 'POST',
         headers: {
@@ -202,16 +251,39 @@ export default function NewsPage() {
           // 使用浏览器翻译作为保底
           const browserResult = await translateWithBrowser(newsContent.content);
           setTranslatedContent(browserResult);
+          // 简单按行分割浏览器翻译结果
+          const browserLinesArray = browserResult.split(/\n+/).filter((line: string) => line.trim().length > 0);
+          setTranslatedLines(browserLinesArray);
         } else {
           setTranslatedContent(data.translatedText);
+          // 处理结构化翻译结果
+          if (data.segments && data.segments.length > 0) {
+            setTranslatedSegments(data.segments);
+            const translatedLinesArray = data.segments.map((seg: any) => seg.translatedText).filter((text: string) => text.trim().length > 0);
+            setTranslatedLines(translatedLinesArray);
+          } else {
+            // 按行分割翻译结果
+            const translatedLinesArray = data.translatedText.split(/\n+/).filter((line: string) => line.trim().length > 0);
+            setTranslatedLines(translatedLinesArray);
+          }
         }
       } else if (data.translatedText) {
         // 处理降级翻译的情况
         setTranslatedContent(data.translatedText);
+        if (data.segments && data.segments.length > 0) {
+          setTranslatedSegments(data.segments);
+          const translatedLinesArray = data.segments.map((seg: any) => seg.translatedText).filter((text: string) => text.trim().length > 0);
+          setTranslatedLines(translatedLinesArray);
+        } else {
+          const translatedLinesArray = data.translatedText.split(/\n+/).filter((line: string) => line.trim().length > 0);
+          setTranslatedLines(translatedLinesArray);
+        }
       } else {
         // 最终降级到浏览器翻译
         const browserResult = await translateWithBrowser(newsContent.content);
         setTranslatedContent(browserResult);
+        const browserLinesArray = browserResult.split(/\n+/).filter((line: string) => line.trim().length > 0);
+        setTranslatedLines(browserLinesArray);
       }
     } catch (err) {
       console.error('Translation error:', err);
@@ -285,60 +357,202 @@ export default function NewsPage() {
     if (isPlaying) {
       // 停止播放
       if (audioElement) {
-        audioElement.pause();
+        if ('speechSynthesis' in window && speechSynthesis.speaking) {
+          speechSynthesis.cancel();
+        } else {
+          audioElement.pause();
+        }
         setIsPlaying(false);
       }
     } else {
       // 开始播放
-      try {
-        setIsGeneratingAudio(true);
-        const textToSpeak = showTranslation ? translatedContent || newsContent.content : newsContent.content;
-        const language = showTranslation ? 'zh-CN' : 'ja-JP';
-        
-        const response = await fetch('/api/tts', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            text: textToSpeak,
-            language,
-            rate: 0.9,
-            pitch: 1.0
-          }),
-        });
+      await startSegmentedPlayback();
+    }
+  };
 
-        if (!response.ok) {
-          throw new Error('TTS generation failed');
-        }
+  const startSegmentedPlayback = async () => {
+    if (!newsContent) return;
+    
+    try {
+      setIsGeneratingAudio(true);
+      setCurrentSegmentIndex(0);
+      
+      const response = await fetch('/api/tts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          text: newsContent.content,
+          language: 'ja-JP',
+          rate: 0.9,
+          pitch: 1.0,
+          segmented: true
+        }),
+      });
 
-        const data = await response.json();
-        const audioBlob = new Blob(
-          [Uint8Array.from(atob(data.audioData), c => c.charCodeAt(0))],
-          { type: 'audio/mpeg' }
-        );
-        const audioUrl = URL.createObjectURL(audioBlob);
-        
-        const audio = new Audio(audioUrl);
-        audio.onplay = () => setIsPlaying(true);
-        audio.onended = () => {
-          setIsPlaying(false);
-          URL.revokeObjectURL(audioUrl);
-        };
-        audio.onerror = () => {
-          setIsPlaying(false);
-          URL.revokeObjectURL(audioUrl);
-          console.error('Audio playback error');
-        };
-        
-        setAudioElement(audio);
-        await audio.play();
-      } catch (error) {
-        console.error('TTS error:', error);
-        setIsPlaying(false);
-      } finally {
-        setIsGeneratingAudio(false);
+      if (!response.ok) {
+        throw new Error('TTS generation failed');
       }
+
+      const data = await response.json();
+      
+      if (data.useBrowserTTS && data.segments) {
+        // 使用浏览器TTS分段播放
+        setAudioSegments(data.segments);
+        setIsSegmentedPlayback(true);
+        await playBrowserTTSSegment(data.segments, 0);
+      } else if (data.segments) {
+        // 使用Azure TTS分段播放
+        setAudioSegments(data.segments);
+        setIsSegmentedPlayback(true);
+        await playAzureTTSSegment(data.segments, 0);
+      } else {
+        // 降级到单段播放
+        await playSingleAudio(newsContent.content, 'ja-JP');
+      }
+    } catch (error) {
+      console.error('TTS error:', error);
+      setIsPlaying(false);
+    } finally {
+      setIsGeneratingAudio(false);
+    }
+  };
+
+  const playBrowserTTSSegment = async (segments: string[], index: number) => {
+    if (index >= segments.length) {
+      setIsPlaying(false);
+      setIsSegmentedPlayback(false);
+      return;
+    }
+
+    if ('speechSynthesis' in window) {
+      const utterance = new SpeechSynthesisUtterance(segments[index]);
+      utterance.lang = 'ja-JP';
+      utterance.rate = 0.9;
+      utterance.pitch = 1.0;
+      
+      utterance.onstart = () => {
+        setIsPlaying(true);
+        setCurrentSegmentIndex(index);
+      };
+      utterance.onend = () => {
+        // 播放下一段
+        setTimeout(() => playBrowserTTSSegment(segments, index + 1), 500);
+      };
+      utterance.onerror = () => {
+        setIsPlaying(false);
+        setIsSegmentedPlayback(false);
+        console.error('Browser TTS error');
+      };
+      
+      speechSynthesis.speak(utterance);
+      setAudioElement({ pause: () => speechSynthesis.cancel() } as HTMLAudioElement);
+    }
+  };
+
+  const playAzureTTSSegment = async (segments: any[], index: number) => {
+    if (index >= segments.length) {
+      setIsPlaying(false);
+      setIsSegmentedPlayback(false);
+      return;
+    }
+
+    const segment = segments[index];
+    if (segment.error) {
+      // 跳过错误的段落
+      setTimeout(() => playAzureTTSSegment(segments, index + 1), 100);
+      return;
+    }
+
+    try {
+      const audioBlob = new Blob(
+        [Uint8Array.from(atob(segment.audioData), c => c.charCodeAt(0))],
+        { type: 'audio/mpeg' }
+      );
+      const audioUrl = URL.createObjectURL(audioBlob);
+      
+      const audio = new Audio(audioUrl);
+      audio.onplay = () => {
+        setIsPlaying(true);
+        setCurrentSegmentIndex(index);
+      };
+      audio.onended = () => {
+        URL.revokeObjectURL(audioUrl);
+        // 播放下一段
+        setTimeout(() => playAzureTTSSegment(segments, index + 1), 500);
+      };
+      audio.onerror = () => {
+        setIsPlaying(false);
+        setIsSegmentedPlayback(false);
+        URL.revokeObjectURL(audioUrl);
+        console.error('Audio playback error');
+      };
+      
+      setAudioElement(audio);
+      await audio.play();
+    } catch (error) {
+      console.error('Segment playback error:', error);
+      // 跳过错误的段落
+      setTimeout(() => playAzureTTSSegment(segments, index + 1), 100);
+    }
+  };
+
+  const playSingleAudio = async (text: string, language: string) => {
+    const response = await fetch('/api/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        text,
+        language,
+        rate: 0.9,
+        pitch: 1.0,
+        segmented: false
+      }),
+    });
+
+    const data = await response.json();
+    
+    if (data.useBrowserTTS) {
+      if ('speechSynthesis' in window) {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = language;
+        utterance.rate = 0.9;
+        utterance.pitch = 1.0;
+        
+        utterance.onstart = () => setIsPlaying(true);
+        utterance.onend = () => setIsPlaying(false);
+        utterance.onerror = () => {
+          setIsPlaying(false);
+          console.error('Browser TTS error');
+        };
+        
+        speechSynthesis.speak(utterance);
+        setAudioElement({ pause: () => speechSynthesis.cancel() } as HTMLAudioElement);
+      }
+    } else {
+      const audioBlob = new Blob(
+        [Uint8Array.from(atob(data.audioData), c => c.charCodeAt(0))],
+        { type: 'audio/mpeg' }
+      );
+      const audioUrl = URL.createObjectURL(audioBlob);
+      
+      const audio = new Audio(audioUrl);
+      audio.onplay = () => setIsPlaying(true);
+      audio.onended = () => {
+        setIsPlaying(false);
+        URL.revokeObjectURL(audioUrl);
+      };
+      audio.onerror = () => {
+        setIsPlaying(false);
+        URL.revokeObjectURL(audioUrl);
+        console.error('Audio playback error');
+      };
+      
+      setAudioElement(audio);
+      await audio.play();
     }
   };
 
@@ -424,23 +638,99 @@ export default function NewsPage() {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
           <div className="lg:col-span-3">
-            <article className="bg-white rounded-lg shadow-sm p-8">
-              {newsContent && (
-                <>
-                  <h1 className="text-3xl font-bold text-gray-900 mb-6">
-                    {newsContent.title}
-                  </h1>
-                  <div className="prose max-w-none">
-                    {showTranslation ? (
-                      <div className="text-gray-800 leading-relaxed text-lg">
-                        <p className="text-sm text-gray-500 mb-4">AI翻译内容：</p>
-                        <div className="whitespace-pre-wrap">
-                          {translatedContent || '翻译内容加载中...'}
-                        </div>
+            {newsContent && (
+              <>
+                <h1 className="text-3xl font-bold text-gray-900 mb-6">
+                  {newsContent.title}
+                </h1>
+                
+                {showTranslation ? (
+                  // 左右两栏布局：原文和翻译
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {/* 原文栏 */}
+                    <div className="bg-white rounded-lg shadow-sm p-6">
+                      <h2 className="text-lg font-semibold text-gray-900 mb-4 border-b pb-2">原文</h2>
+                      <div className="space-y-4">
+                        {originalSegments.length > 0 ? (
+                          originalSegments.map((segment, index) => (
+                            <div 
+                              key={`original-segment-${index}`}
+                              className={`text-gray-800 leading-relaxed cursor-pointer hover:bg-gray-50 p-2 rounded transition-colors duration-300 ${
+                                isSegmentedPlayback && currentSegmentIndex === index 
+                                  ? 'bg-blue-100 border-l-4 border-blue-500 pl-4 py-2' 
+                                  : ''
+                              }`}
+                              onClick={(e) => {
+                                const selection = window.getSelection();
+                                const selectedText = selection?.toString().trim();
+                                if (selectedText) {
+                                  handleWordClick(selectedText);
+                                }
+                              }}
+                              dangerouslySetInnerHTML={{ __html: segment.html }}
+                            />
+                          ))
+                        ) : (
+                          originalLines.map((line, index) => (
+                            <div 
+                              key={`original-${index}`}
+                              className={`text-gray-800 leading-relaxed cursor-pointer hover:bg-gray-50 p-2 rounded transition-colors duration-300 ${
+                                isSegmentedPlayback && currentSegmentIndex === index 
+                                  ? 'bg-blue-100 border-l-4 border-blue-500 pl-4 py-2' 
+                                  : ''
+                              }`}
+                              onClick={(e) => {
+                                const selection = window.getSelection();
+                                const selectedText = selection?.toString().trim();
+                                if (selectedText) {
+                                  handleWordClick(selectedText);
+                                }
+                              }}
+                            >
+                              {line}
+                            </div>
+                          ))
+                        )}
                       </div>
-                    ) : (
+                    </div>
+                    
+                    {/* 翻译栏 */}
+                    <div className="bg-white rounded-lg shadow-sm p-6">
+                      <h2 className="text-lg font-semibold text-gray-900 mb-4 border-b pb-2">中文翻译</h2>
+                      <div className="space-y-4">
+                        {translatedSegments.length > 0 ? (
+                          translatedSegments.map((segment, index) => (
+                            <div 
+                              key={`translated-segment-${index}`}
+                              className="text-gray-800 leading-relaxed p-2 rounded bg-blue-50"
+                              dangerouslySetInnerHTML={{ __html: segment.translatedHtml }}
+                            />
+                          ))
+                        ) : translatedLines.length > 0 ? (
+                          translatedLines.map((line, index) => (
+                            <div 
+                              key={`translated-${index}`}
+                              className="text-gray-800 leading-relaxed p-2 rounded bg-blue-50"
+                            >
+                              {line}
+                            </div>
+                          ))
+                        ) : (
+                          <div className="text-gray-500 italic">翻译内容加载中...</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  // 单栏显示原文
+                  <article className="bg-white rounded-lg shadow-sm p-8">
+                    <div className="prose max-w-none">
                       <div 
-                        className="text-gray-800 leading-relaxed text-lg cursor-pointer"
+                        className={`text-gray-800 leading-relaxed text-lg cursor-pointer whitespace-pre-wrap transition-colors duration-300 ${
+                          isSegmentedPlayback && currentSegmentIndex === 0 
+                            ? 'bg-blue-100 border-l-4 border-blue-500 pl-4 py-2' 
+                            : ''
+                        }`}
                         onClick={(e) => {
                           const selection = window.getSelection();
                           const selectedText = selection?.toString().trim();
@@ -448,21 +738,23 @@ export default function NewsPage() {
                             handleWordClick(selectedText);
                           }
                         }}
-                        dangerouslySetInnerHTML={{ __html: newsContent.content }}
-                      />
-                    )}
-                  </div>
-                  <div className="mt-8 pt-6 border-t border-gray-200">
-                    <p className="text-sm text-gray-500">
-                      原文链接: <a href={newsContent.url} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">{newsContent.url}</a>
-                    </p>
-                    <p className="text-sm text-gray-500 mt-2">
-                      提取时间: {new Date(newsContent.extractedAt).toLocaleString('zh-CN')}
-                    </p>
-                  </div>
-                </>
-              )}
-            </article>
+                      >
+                        {newsContent.content.replace(/<[^>]*>/g, '')}
+                      </div>
+                    </div>
+                  </article>
+                )}
+                
+                <div className="mt-8 pt-6 border-t border-gray-200 bg-white rounded-lg shadow-sm p-6">
+                  <p className="text-sm text-gray-500">
+                    原文链接: <a href={newsContent.url} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">{newsContent.url}</a>
+                  </p>
+                  <p className="text-sm text-gray-500 mt-2">
+                    提取时间: {new Date(newsContent.extractedAt).toLocaleString('zh-CN')}
+                  </p>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="lg:col-span-1">
